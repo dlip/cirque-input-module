@@ -3,6 +3,7 @@
 #include <zephyr/device.h>
 #include <zephyr/drivers/i2c.h>
 #include <zephyr/drivers/spi.h>
+#include <zmk/behavior.h>
 
 #define PINNACLE_READ 0xA0
 #define PINNACLE_WRITE 0x80
@@ -78,6 +79,9 @@ struct pinnacle_data {
     const struct device *dev;
     struct gpio_callback gpio_cb;
     struct k_work work;
+    bool touching;
+    bool layer_active;
+    struct k_timer touch_release_timer;
 };
 
 enum pinnacle_sensitivity {

@@ -6,8 +6,13 @@
 #include <zephyr/pm/device.h>
 
 #include <zephyr/logging/log.h>
+#include <zmk/behavior.h>
+#include <zmk/keymap.h>
 
 #include "input_pinnacle.h"
+
+#define PINNACLE_TOUCH_LAYER 1
+#define PINNACLE_TOUCH_RELEASE_MS 30
 
 LOG_MODULE_REGISTER(pinnacle, CONFIG_INPUT_LOG_LEVEL);
 
@@ -229,6 +234,18 @@ static int pinnacle_era_write(const struct device *dev, const uint16_t addr, uin
     return ret;
 }
 
+static void pinnacle_touch_release_cb(struct k_timer *timer) {
+    struct pinnacle_data *data =
+        CONTAINER_OF(timer, struct pinnacle_data, touch_release_timer);
+
+    if (data->layer_active) {
+        zmk_keymap_layer_deactivate(PINNACLE_TOUCH_LAYER);
+        data->layer_active = false;
+    }
+
+    data->touching = false;
+}
+
 static void pinnacle_report_data(const struct device *dev) {
     const struct pinnacle_config *config = dev->config;
     uint8_t packet[3];
@@ -259,6 +276,17 @@ static void pinnacle_report_data(const struct device *dev) {
 
     int8_t dx = (int8_t)packet[1];
     int8_t dy = (int8_t)packet[2];
+    /* Touch start */
+    if (!data->touching) {
+        zmk_keymap_layer_activate(PINNACLE_TOUCH_LAYER);
+        data->layer_active = true;
+        data->touching = true;
+    }
+
+    /* Reset release timer */
+    k_timer_start(&data->touch_release_timer,
+                  K_MSEC(PINNACLE_TOUCH_RELEASE_MS),
+                  K_NO_WAIT);
 
     if (packet[0] & PINNACLE_PACKET0_X_SIGN) {
         WRITE_BIT(dx, 7, 1);
@@ -423,6 +451,7 @@ int pinnacle_set_sleep(const struct device *dev, bool enabled) {
 
 static int pinnacle_init(const struct device *dev) {
     struct pinnacle_data *data = dev->data;
+    k_timer_init(&data->touch_release_timer, pinnacle_touch_release_cb, NULL);
     const struct pinnacle_config *config = dev->config;
     int ret;
 
