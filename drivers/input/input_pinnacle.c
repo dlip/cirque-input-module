@@ -1,5 +1,5 @@
 #define DT_DRV_COMPAT cirque_pinnacle
-
+#include <stdlib.h>
 #include <zephyr/dt-bindings/input/input-event-codes.h>
 #include <zephyr/init.h>
 #include <zephyr/input/input.h>
@@ -247,8 +247,9 @@ static void pinnacle_touch_release_cb(struct k_timer *timer) {
 }
 
 static void pinnacle_report_data(const struct device *dev) {
+    LOG_ERR("Report data");
     const struct pinnacle_config *config = dev->config;
-    uint8_t packet[3];
+    uint8_t packet[6];
     int ret;
     ret = pinnacle_seq_read(dev, PINNACLE_STATUS1, packet, 1);
     if (ret < 0) {
@@ -262,7 +263,7 @@ static void pinnacle_report_data(const struct device *dev) {
     if (packet[0] == 0xFF || !(packet[0] & PINNACLE_STATUS1_SW_DR)) {
         return;
     }
-    ret = pinnacle_seq_read(dev, PINNACLE_2_2_PACKET0, packet, 3);
+    ret = pinnacle_seq_read(dev, 0x12, packet, 6);
     if (ret < 0) {
         LOG_ERR("read packet: %d", ret);
         return;
@@ -274,26 +275,65 @@ static void pinnacle_report_data(const struct device *dev) {
     uint8_t btn = packet[0] &
                   (PINNACLE_PACKET0_BTN_PRIM | PINNACLE_PACKET0_BTN_SEC | PINNACLE_PACKET0_BTN_AUX);
 
-    int8_t dx = (int8_t)packet[1];
-    int8_t dy = (int8_t)packet[2];
+    // int8_t dx = (int8_t)packet[1];
+    // int8_t dy = (int8_t)packet[2];
+    // Extract absolute X/Y position according to datasheet Table 8
+    // X: packet[2] (0x14 - X Position Low Byte) + lower nibble of packet[4] (0x16 - X11-X8)
+    // Y: packet[3] (0x15 - Y Position Low Byte) + upper nibble of packet[4] (0x16 - Y11-Y8)
+    uint16_t abs_y = packet[2] | ((packet[4] & 0x0F) << 8); // X = packet[2] + low 4 bits of packet[4]
+    uint16_t abs_x = packet[3] | ((packet[4] & 0xF0) << 4); // Y = packet[3] + high 4 bits of packet[4]
+    abs_y = -abs_y;
+    abs_x = -abs_x;
+    LOG_ERR("Absolute position: X=%d, Y=%d", abs_x, abs_y);
     /* Touch start */
     if (!data->touching) {
         zmk_keymap_layer_activate(PINNACLE_TOUCH_LAYER);
         data->layer_active = true;
         data->touching = true;
+        data->last_x = abs_x;
+        data->last_y = abs_y;
+        LOG_ERR("touch return");
     }
 
+    LOG_ERR("release timer");
     /* Reset release timer */
     k_timer_start(&data->touch_release_timer,
                   K_MSEC(PINNACLE_TOUCH_RELEASE_MS),
                   K_NO_WAIT);
 
-    if (packet[0] & PINNACLE_PACKET0_X_SIGN) {
-        WRITE_BIT(dx, 7, 1);
+    LOG_ERR("Last dx: X=%d, Y=%d", data->last_x, data->last_y);
+    int32_t raw_dx = (int32_t)abs_x - (int32_t)data->last_x;
+    int32_t raw_dy = (int32_t)abs_y - (int32_t)data->last_y;
+    data->last_x = abs_x;
+    data->last_y = abs_y;
+
+    LOG_ERR("Raw dx: X=%d, Y=%d", raw_dx, raw_dy);
+    int16_t dx = 0, dy = 0;
+    dx = (int16_t)raw_dx;
+    dy = (int16_t)raw_dy;
+    if (dx != 0 || dy != 0) {
+        LOG_ERR("reporting");
+
+        // Filter out large jumps that indicate position errors or palm detection
+        const int32_t MAX_JUMP = 20000; // Adjust based on testing
+        if (abs(raw_dx) > MAX_JUMP || abs(raw_dy) > MAX_JUMP) {
+            LOG_WRN("Large position jump detected: dx=%d, dy=%d - ignoring", (int)raw_dx,
+                    (int)raw_dy);
+            // Update position but don't report movement
+            data->last_x = abs_x;
+            data->last_y = abs_y;
+            return;
+        }
+        input_report_rel(dev, INPUT_REL_X, dx, false, K_FOREVER);
+        input_report_rel(dev, INPUT_REL_Y, dy, false, K_FOREVER);
+        LOG_ERR("reported");
     }
-    if (packet[0] & PINNACLE_PACKET0_Y_SIGN) {
-        WRITE_BIT(dy, 7, 1);
-    }
+    // if (packet[0] & PINNACLE_PACKET0_X_SIGN) {
+    //     WRITE_BIT(dx, 7, 1);
+    // }
+    // if (packet[0] & PINNACLE_PACKET0_Y_SIGN) {
+    //     WRITE_BIT(dy, 7, 1);
+    // }
 
     if (data->in_int) {
         LOG_DBG("Clearing status bit");
@@ -312,9 +352,10 @@ static void pinnacle_report_data(const struct device *dev) {
 
     data->btn_cache = btn;
 
-    input_report_rel(dev, INPUT_REL_X, dx, false, K_FOREVER);
-    input_report_rel(dev, INPUT_REL_Y, dy, true, K_FOREVER);
-
+    // input_report_rel(dev, INPUT_REL_X, dx, false, K_FOREVER);
+    // input_report_rel(dev, INPUT_REL_Y, dy, true, K_FOREVER);
+    // Send sync event without touch events (touch state handled internally for inertia)
+    input_report_rel(dev, INPUT_REL_X, 0, true, K_FOREVER);
     return;
 }
 
@@ -537,7 +578,7 @@ static int pinnacle_init(const struct device *dev) {
         LOG_ERR("can't write %d", ret);
         return ret;
     }
-    uint8_t feed_cfg1 = PINNACLE_FEED_CFG1_EN_FEED;
+    uint8_t feed_cfg1 = PINNACLE_FEED_CFG1_EN_FEED | PINNACLE_FEED_CFG1_ABS_MODE;
     if (config->x_invert) {
         feed_cfg1 |= PINNACLE_FEED_CFG1_INV_X;
     }

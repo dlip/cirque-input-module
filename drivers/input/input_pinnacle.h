@@ -82,6 +82,7 @@ struct pinnacle_data {
     bool touching;
     bool layer_active;
     struct k_timer touch_release_timer;
+    uint16_t last_x, last_y; // Previous absolute position for delta calculation
 };
 
 enum pinnacle_sensitivity {
